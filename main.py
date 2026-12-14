@@ -177,14 +177,25 @@ def mcs_alpha(adj, mask):
     return best_box[0]
 
 
-def leaf_strip(adj, mask):
-    """Take every vertex of degree <= 1 into the independent set.
+def reduce_strip(adj, mask):
+    """Kernel reductions for maximum independent set.
 
-    Returns (taken, remaining_mask).  A leaf (or isolated vertex) can
-    always be in some maximum independent set, together with excluding
-    its neighbour.
+    Repeatedly, for a vertex v in the remaining graph:
+    - degree <= 1: v is in some optimum; take it, drop v and its
+      neighbour.
+    - degree 2 with adjacent neighbours: v is in some optimum (swap
+      argument); take it, drop the triangle.
+    - degree 2 with non-adjacent neighbours a, b: fold a and b into a
+      single vertex (reusing v's slot) joined to all their neighbours;
+      alpha grows by exactly one over the folded graph.
+    - universal vertex: some optimum avoids it (unless it is alone);
+      drop it.
+    Returns (taken, remaining_mask, adjacency), where the adjacency
+    list is a copy if folding mutated it.
     """
     taken = 0
+    size = mask.bit_count()
+    copied = False
     changed = True
     while changed and mask:
         changed = False
@@ -192,12 +203,46 @@ def leaf_strip(adj, mask):
         while m:
             b = m & -m
             m ^= b
+            if not mask & b:
+                continue
             v = b.bit_length() - 1
-            if (mask >> v) & 1 and (adj[v] & mask).bit_count() <= 1:
+            nb = adj[v] & mask
+            d = nb.bit_count()
+            if d <= 1:
                 taken += 1
-                mask &= ~(adj[v] | b)
+                mask &= ~(nb | b)
+                size -= 1 + d
                 changed = True
-    return taken, mask
+            elif d == 2:
+                a_bit = nb & -nb
+                b_bit = nb ^ a_bit
+                a = a_bit.bit_length() - 1
+                if adj[a] & b_bit:
+                    taken += 1
+                    mask &= ~(b | nb)
+                    size -= 3
+                else:
+                    if not copied:
+                        adj = list(adj)
+                        copied = True
+                    bnb = b_bit.bit_length() - 1
+                    folded = (adj[a] | adj[bnb]) & mask & ~(b | nb)
+                    adj[v] = folded
+                    f = folded
+                    while f:
+                        fb = f & -f
+                        f ^= fb
+                        u = fb.bit_length() - 1
+                        adj[u] = (adj[u] & ~nb) | b
+                    taken += 1
+                    mask &= ~nb
+                    size -= 2
+                changed = True
+            elif d == size - 1 and size > 1:
+                mask &= ~b
+                size -= 1
+                changed = True
+    return taken, mask, adj
 
 
 def solve_component(adj, mask, bipartite, left_mask, right_mask,
@@ -205,7 +250,10 @@ def solve_component(adj, mask, bipartite, left_mask, right_mask,
     """Minimum vertex cover size of one connected component."""
     if bipartite:
         return matching_size(adj, left_mask, right_mask)
-    taken, core = (0, mask) if skip_leaf else leaf_strip(adj, mask)
+    if skip_leaf:
+        taken, core = 0, mask
+    else:
+        taken, core, adj = reduce_strip(adj, mask)
     alpha = taken + (mcs_alpha(adj, core) if core else 0)
     return mask.bit_count() - alpha
 
@@ -254,7 +302,8 @@ def solve_graph(adj, n):
             comp_mask = left_mask | right_mask
             total += solve_component(
                 adj, comp_mask, bipartite, left_mask, right_mask,
-                skip_leaf=(comp_mask == full and min(degs) > 1))
+                skip_leaf=(comp_mask == full and min(degs) > 2
+                           and max(degs) < n - 1))
         return total
     # Denser: a bipartite graph on n vertices has at most floor(n^2/4)
     # edges; only test bipartiteness when that is still possible.
@@ -293,7 +342,10 @@ def solve_graph(adj, n):
                 side ^= 1
         if bipartite:
             return matching_size(adj, left_mask, right_mask)
-    taken, core = leaf_strip(adj, full) if min(degs) <= 1 else (0, full)
+    if min(degs) <= 2 or max(degs) == n - 1:
+        taken, core, adj = reduce_strip(adj, full)
+    else:
+        taken, core = 0, full
     alpha = taken + (mcs_alpha(adj, core) if core else 0)
     return n - alpha
 
