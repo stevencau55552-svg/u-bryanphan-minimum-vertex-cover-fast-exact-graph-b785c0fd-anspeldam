@@ -74,7 +74,7 @@ def mcs_alpha(adj, mask):
         # vertices first, which measurably tightens the bound on
         # irregular graphs.
         order = sorted(range(k), key=degs.__getitem__)
-        pos = [0] * k
+        pos = [0] * len(adj)
         for i, j in enumerate(order):
             pos[verts[j]] = i
         new_adj = [0] * k
