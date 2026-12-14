@@ -3,6 +3,11 @@ import os
 IN_DIR = "/input"
 OUT_DIR = "/output"
 
+BIT = [1 << i for i in range(40)]
+# Edge endpoints are always in 0..39; mapping the byte token through a
+# small dict is measurably faster than int() per token.
+TOKEN = {str(i).encode(): i for i in range(40)}
+
 
 def matching_size(adj, left_mask, right_mask):
     """Maximum bipartite matching size; edges go left_mask -> right_mask."""
@@ -91,10 +96,16 @@ def mcs_alpha(adj, mask):
         degs = [new_adj[i].bit_count() for i in range(k)]
         verts = list(range(k))
     full = mask
-    cadj = [full ^ adj[v] ^ (1 << v) if (mask >> v) & 1 else 0
-            for v in range(len(adj))]
+    cadj = [full ^ a ^ BIT[i] for i, a in enumerate(adj)]
     # Greedy independent set (ascending degree) as the initial bound.
-    greedy_order = [verts[j] for j in sorted(range(k), key=degs.__getitem__)]
+    # After relabelling the degrees are already ascending; for a regular
+    # graph any order is the same.
+    if verts == list(range(k)) and degs == sorted(degs):
+        greedy_order = verts
+    elif max(degs) == min(degs):
+        greedy_order = verts
+    else:
+        greedy_order = [verts[j] for j in sorted(range(k), key=degs.__getitem__)]
     rest = mask
     best = 0
     for v in greedy_order:
@@ -103,35 +114,34 @@ def mcs_alpha(adj, mask):
             rest &= ~(adj[v] | (1 << v))
     best_box = [best]
 
-    def expand(cands, depth):
-        # Colour-sort candidates in the complement graph.
-        order_v = []
-        order_c = []
-        va = order_v.append
-        ca = order_c.append
+    def expand(cands, depth, adj=adj, cadj=cadj, best_box=best_box):
+        # Colour-sort candidates in the complement graph; pack each
+        # (colour, vertex) pair into one int, colour in the high bits.
+        order = []
+        append = order.append
         uncoloured = cands
         colour = 0
         while uncoloured:
             colour += 1
             avail = uncoloured
+            packed = colour << 6
             while avail:
                 b = avail & -avail
                 v = b.bit_length() - 1
-                va(v)
-                ca(colour)
+                append(packed | v)
                 uncoloured ^= b
                 avail &= adj[v]
-        for i in range(len(order_v) - 1, -1, -1):
-            if depth + order_c[i] <= best_box[0]:
+        for x in reversed(order):
+            if depth + (x >> 6) <= best_box[0]:
                 return
-            v = order_v[i]
+            v = x & 63
             new_cands = cands & cadj[v]
             if new_cands:
                 if depth + 1 + new_cands.bit_count() > best_box[0]:
                     expand(new_cands, depth + 1)
             elif depth + 1 > best_box[0]:
                 best_box[0] = depth + 1
-            cands &= ~(1 << v)
+            cands &= ~BIT[v]
 
     expand(mask, 0)
     return best_box[0]
@@ -160,11 +170,12 @@ def leaf_strip(adj, mask):
     return taken, mask
 
 
-def solve_component(adj, mask, bipartite, left_mask, right_mask):
+def solve_component(adj, mask, bipartite, left_mask, right_mask,
+                    skip_leaf=False):
     """Minimum vertex cover size of one connected component."""
     if bipartite:
         return matching_size(adj, left_mask, right_mask)
-    taken, core = leaf_strip(adj, mask)
+    taken, core = (0, mask) if skip_leaf else leaf_strip(adj, mask)
     alpha = taken + (mcs_alpha(adj, core) if core else 0)
     return mask.bit_count() - alpha
 
@@ -210,8 +221,10 @@ def solve_graph(adj, n):
                 unvisited &= ~nxt
                 frontier = nxt
                 side ^= 1
+            comp_mask = left_mask | right_mask
             total += solve_component(
-                adj, left_mask | right_mask, bipartite, left_mask, right_mask)
+                adj, comp_mask, bipartite, left_mask, right_mask,
+                skip_leaf=(comp_mask == full and min(degs) > 1))
         return total
     # Denser: a bipartite graph on n vertices has at most floor(n^2/4)
     # edges; only test bipartiteness when that is still possible.
@@ -256,23 +269,22 @@ def solve_graph(adj, n):
 
 
 def solve(data):
-    nums = list(map(int, data.split()))
-    if not nums:
+    toks = data.split()
+    if not toks:
         return b""
-    t = nums[0]
-    i = 1
     answers = []
-    for _ in range(t):
-        n = nums[i]
-        m = nums[i + 1]
+    i = 1
+    get = TOKEN.__getitem__
+    for _ in range(int(toks[0])):
+        n = int(toks[i])
+        m = int(toks[i + 1])
         i += 2
         adj = [0] * n
-        for _ in range(m):
-            u = nums[i]
-            v = nums[i + 1]
-            i += 2
-            adj[u] |= 1 << v
-            adj[v] |= 1 << u
+        seg = list(map(get, toks[i:i + 2 * m]))
+        i += 2 * m
+        for u, v in zip(seg[::2], seg[1::2]):
+            adj[u] |= BIT[v]
+            adj[v] |= BIT[u]
         answers.append(str(solve_graph(adj, n)))
     return ("\n".join(answers) + "\n").encode()
 
